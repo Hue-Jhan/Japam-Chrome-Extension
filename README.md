@@ -80,6 +80,8 @@ Play a video, click the Japam icon, press **Start**. The icon badge says SYNC if
 
 If nothing shows up, reload the video tab once after installing, and check `server/data/server.log`. If it transcribes the wrong video, pick the right one in the popup under Video.
 
+If anything gets weird or glitchy (subs stuck, missing, out of sync...), just press Stop, duplicate the tab, close the old one and press Start again in the new one, that fixes pretty much everything.
+
 ### Testing
 
 ```bash

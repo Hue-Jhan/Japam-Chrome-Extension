@@ -1,0 +1,16 @@
+server/.venv/
+server/data/
+__pycache__/
+.pytest_cache/
+*.part
+test/sample.mp4
+test/sample.en.vtt
+test/hls/
+# local data & secrets never belong in the repo
+*.sqlite
+*.log
+.env
+node_modules/
+.DS_Store
+.vscode/
+.idea/

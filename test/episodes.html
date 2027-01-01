@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Japam episode-switch test</title>
+<style>
+ body{margin:0;background:#0e1013;color:#ccc;font:14px system-ui;padding:20px}
+ iframe.player{width:960px;max-width:100%;aspect-ratio:16/9;border:0;border-radius:8px;background:#000}
+ button{background:#1d2026;color:#ddd;border:1px solid #333;border-radius:6px;padding:6px 12px;margin-right:6px;cursor:pointer}
+ .ads iframe{width:300px;height:60px;border:1px dashed #444;margin:6px 6px 0 0}
+</style></head><body>
+<h2>Episode switching (like AnimeKai)</h2>
+<p>Start Japam on episode 1, then switch: the player iframe is replaced and the URL changes without a
+page reload. "Load an ad" adds an iframe, which used to make Japam forget the player.</p>
+<p><button id="e1">Episode 1</button><button id="e2">Episode 2</button><button id="ad">Load an ad iframe</button></p>
+<iframe class="player" id="p" src="http://127.0.0.1:8702/player.html?ep=1&blob=1" allow="fullscreen; autoplay" allowfullscreen></iframe>
+<div class="ads" id="ads"></div>
+<script>
+ const go = (n) => {
+   history.pushState({}, '', `?ep=${n}`);
+   const old = document.getElementById('p');
+   const f = old.cloneNode(); f.src = `http://127.0.0.1:8702/player.html?ep=${n}&blob=1&delay=6`;  // next episode's stream shows up late
+   old.replaceWith(f);            // new iframe element, like SPA players do
+ };
+ e1.onclick = () => go(1); e2.onclick = () => go(2);
+ ad.onclick = () => { const f = document.createElement('iframe'); f.src = 'http://127.0.0.1:8702/serve.py?ad=' + Date.now(); ads.append(f); };
+</script>
+</body></html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="shared/theme.css">
+<style>
+  body { width: 340px; padding: 14px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+  h1 { font-size: 16px; margin: 0; letter-spacing: .02em; }
+  h1 span { color: var(--accent); }
+  #toggle { width: 100%; padding: 10px; font-size: 15px; }
+  .hint { font-size: 12px; margin: 8px 0 0; }
+  .hint code { background: var(--surface2); padding: 1px 5px; border-radius: 4px; color: var(--text); }
+  #panel { width: 100%; margin-top: 10px; }
+  #src { margin-top: 10px; font-size: 12px; }
+  #src summary { cursor: pointer; color: var(--muted); list-style: none; display: flex; justify-content: space-between; gap: 8px; }
+  #src summary::-webkit-details-marker { display: none; }
+  #src summary b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #src summary::after { content: "▾"; }
+  #src[open] summary::after { content: "▴"; }
+  #srcList { display: grid; gap: 4px; margin-top: 6px; }
+  .src { display: grid; grid-template-columns: 14px 1fr; gap: 0 8px; align-items: start; text-align: left; width: 100%;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; color: var(--text); cursor: pointer; }
+  .src:hover { border-color: #3a4152; }
+  .src.on { border-color: var(--accent); }
+  .src .radio { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted); margin-top: 2px; }
+  .src.on .radio { border-color: var(--accent); background: var(--accent); }
+  .src .k { font-size: 10px; font-weight: 700; color: #0d1117; background: var(--accent); border-radius: 3px; padding: 0 4px; margin-right: 5px; }
+  .src .sub { grid-column: 2; color: var(--muted); font-size: 11px; word-break: break-all; white-space: pre-line; }
+  .src .now { color: var(--ok); }
+  #settings { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+  <header><h1>Japam <span>ローマ字</span></h1><span id="status" class="pill">checking…</span></header>
+  <button id="toggle" class="primary" disabled>Start</button>
+  <p id="hint" class="hint muted"></p>
+  <button id="freeze" style="display:none;width:100%;margin-top:8px" title="Keeps the subtitles already made in this tab and frees the model's RAM/CPU">⏹ Stop model · keep subs</button>
+  <details id="src"><summary><span>Video</span><b id="srcNow">auto</b></summary><div id="srcList"></div></details>
+  <button id="panel">Open history &amp; favourites panel</button>
+  <div id="settings"></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

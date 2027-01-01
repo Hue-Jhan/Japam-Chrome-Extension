@@ -1,0 +1,8 @@
+sherpa-onnx>=1.12
+aiohttp>=3.9
+numpy>=1.26
+fugashi>=1.3
+unidic-lite>=1.0.8
+cutlet>=0.4
+faster-whisper>=1.1
+cryptography>=42

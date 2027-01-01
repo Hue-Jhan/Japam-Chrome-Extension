@@ -156,3 +156,23 @@ async def test_storage_report(client):
     assert any(m["id"] == "reazonspeech" and not m["deletable"] for m in r["models"])
     assert (await client.post("/storage/reveal", json={"what": "/etc"})).status == 400
     assert (await client.post("/storage/delete-model", json={"id": "reazonspeech"})).status == 400
+
+
+async def test_only_our_extension_when_started_by_helper(client, monkeypatch):
+    monkeypatch.setenv("JAPAM_ORIGIN", "chrome-extension://ours")
+    assert (await client.get("/health", headers={"Origin": "chrome-extension://other"})).status == 403
+    assert (await client.get("/health", headers={"Origin": "chrome-extension://ours"})).status == 200
+
+
+async def test_bad_input_is_400_not_crash(client):
+    assert (await client.get("/ahead/poll?key=x")).status == 200
+    r = await client.post("/favorites/delete", data="not json", headers={"Content-Type": "application/json"})
+    assert r.status == 400
+    r = await client.post("/ahead/refresh", json={"key": "k", "url": "/etc/passwd"})
+    assert r.status == 400
+
+
+def test_header_injection_dropped():
+    from japam.server import _clean_headers
+    h = _clean_headers({"Referer": "https://a/", "Cookie": "x=1\r\nX-Evil: 1", "Authorization": "t", "Host": "h"})
+    assert h == {"Referer": "https://a/"}

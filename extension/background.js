@@ -373,8 +373,15 @@ async function onServerEvent(ev) {
 }
 
 // ---- messages --------------------------------------------------------------------
+// Content scripts live inside web pages, so they only get the few messages they need. Everything else
+// (start, pick a video, stop the server, delete favourites...) is for Japam's own pages only.
+const FROM_PAGES = new Set(["video-report", "ahead-poll", "transcript-save", "get-transcript", "history-add",
+  "subs", "lookup", "fav-add"]);
+const isOwnPage = (sender) => sender.id === chrome.runtime.id && (sender.url || "").startsWith(chrome.runtime.getURL(""));
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.target === "offscreen" || msg.type === "playhead") return false;
+  if (!isOwnPage(sender) && !FROM_PAGES.has(msg.type)) { reply({ error: "not allowed" }); return false; }
   const handle = async () => {
     await ready;
     const tabId = sender.tab?.id;
@@ -401,7 +408,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           const doc = sender.documentId || null;
           // New document in this frame, or the player swapped its media (next episode, ad ended...).
           const changed = !prev || prev.doc !== doc || (prev.sig && msg.sig && prev.sig !== msg.sig);
-          frames.set(sender.frameId, { area: msg.area, src: msg.src, page: msg.page, sig: msg.sig, doc,
+          frames.set(sender.frameId, { area: msg.area, src: msg.src, page: sender.url || msg.page, sig: msg.sig, doc,
             videos: msg.videos || [], seen: Date.now(), changed: changed ? Date.now() : prev.changed });
           if (changed) mediaChanged(tabId);  // no-op unless Japam runs here and the best media differs
         } else frames.delete(sender.frameId);

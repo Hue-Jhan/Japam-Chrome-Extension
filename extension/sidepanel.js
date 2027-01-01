@@ -370,10 +370,12 @@ $("fDel").addEventListener("click", async () => {
   ids.forEach((id) => selected.delete(id));
   loadFavs();
 });
+// Spreadsheets run cells starting with = + - @ as formulas: prefix those with ' so they stay text.
+const cell = (x) => { const v = String(x || "").replace(/[\t\r\n]/g, " "); return /^[=+\-@]/.test(v) ? `'${v}` : v; };
 $("fExport").addEventListener("click", () => {
   const pick = favs.filter((f) => selected.has(f.id));
   const rows = (pick.length ? pick : favs).map((f) =>
-    [f.word, f.reading, f.romaji, f.meanings, f.sentence, f.sentence_romaji].map((x) => String(x || "").replace(/[\t\n]/g, " ")).join("\t"));
+    [f.word, f.reading, f.romaji, f.meanings, f.sentence, f.sentence_romaji].map(cell).join("\t"));
   const blob = new Blob([["word\treading\tromaji\tmeaning\tsentence\tsentence_romaji", ...rows].join("\n")], { type: "text/tab-separated-values" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);

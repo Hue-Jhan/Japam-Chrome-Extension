@@ -231,3 +231,32 @@ def test_public_page_cannot_reach_local_network(hls_server):
     # redirects are checked too: a public link can't bounce to a local address
     with pytest.raises(RuntimeError, match="local network"):
         _Guard(False).redirect_request(None, None, 302, "", {}, "http://127.0.0.1:8765/favorites")
+
+
+def test_plain_file_goes_through_relay_and_seeks(hls_server):
+    # ffmpeg reads plain files only via the 127.0.0.1 relay (it never goes online itself), seeking included
+    whole = read_all(s := PcmStream(f"{hls_server}/long.wav", {"Referer": hls_server}, 0.0))
+    rc, err = s.wait()
+    assert rc == 0, err
+    assert s.relay and s.relay.url.startswith("http://127.0.0.1:") and "long.wav" not in s.relay.url
+    part = read_all(s2 := PcmStream(f"{hls_server}/long.wav", {"Referer": hls_server}, 6.0))
+    s2.wait()
+    assert 10 * 16000 < len(whole) and abs(len(part) - (len(whole) - 6 * 16000)) < 16000
+
+
+def test_plain_file_from_public_page_cannot_reach_local_network(hls_server):
+    with pytest.raises(RuntimeError, match="local network"):
+        PcmStream(f"{hls_server}/long.wav", {"Referer": "https://8.8.8.8/"}, 0.0)
+
+
+def test_connect_guard_checks_the_real_address():
+    # even if the name looked public when checked, the connection itself refuses local addresses
+    from japam.media import _guarded_connect
+    with pytest.raises(RuntimeError, match="local network"):
+        _guarded_connect(False)(("localhost", 9), 2)
+
+
+def test_downloads_are_size_capped(hls_server):
+    from japam.media import fetch
+    with pytest.raises(RuntimeError, match="too big"):
+        fetch(f"{hls_server}/long.wav", {}, lan=True, cap=1000)

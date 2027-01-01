@@ -55,6 +55,9 @@ def die_with_parent() -> None:
 
 def main() -> None:
     token = secrets.token_urlsafe(32)
+    # Chrome passes the caller as the first argument (chrome-extension://<id>/): the server will only
+    # talk to that extension, not to any other extension that finds the port.
+    caller = next((a.rstrip("/") for a in sys.argv[1:] if a.startswith("chrome-extension://")), "")
     port = free_port()
     LOG.parent.mkdir(parents=True, exist_ok=True)
     from japam.storage import trim_log
@@ -63,7 +66,7 @@ def main() -> None:
     log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} started by the extension (port {port}) =====\n".encode())
     server = subprocess.Popen(
         [sys.executable, "-m", "japam.server", "--port", str(port)],
-        cwd=HERE, env={**os.environ, "JAPAM_TOKEN": token, "PYTHONUNBUFFERED": "1"},
+        cwd=HERE, env={**os.environ, "JAPAM_TOKEN": token, "JAPAM_ORIGIN": caller, "PYTHONUNBUFFERED": "1"},
         stdin=subprocess.DEVNULL, stdout=log, stderr=log, preexec_fn=die_with_parent,
     )
 

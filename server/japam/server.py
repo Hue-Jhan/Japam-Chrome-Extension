@@ -33,7 +33,8 @@ async def origin_guard(request: web.Request, handler):
     if host not in ("127.0.0.1", "localhost", "::1"):
         return web.json_response({"error": "forbidden host"}, status=403)
     origin = request.headers.get("Origin")
-    if origin and not origin.startswith("chrome-extension://"):
+    allowed = os.environ.get("JAPAM_ORIGIN")  # set by the native helper: our own extension only
+    if origin and not (origin.rstrip("/") == allowed if allowed else origin.startswith("chrome-extension://")):
         return web.json_response({"error": "forbidden origin"}, status=403)
     # Started by the extension's native helper: a fresh secret per launch, so only the extension
     # (which received it over Chrome's private native-messaging pipe) can use the server.
@@ -53,13 +54,32 @@ async def origin_guard(request: web.Request, handler):
     return resp
 
 
+@web.middleware
+async def bad_input(request: web.Request, handler):
+    try:
+        return await handler(request)
+    except (ValueError, TypeError, KeyError, AttributeError) as e:  # malformed JSON / numbers
+        return web.json_response({"error": f"bad request: {type(e).__name__}"}, status=400)
+
+
+SEND_HEADERS = {"referer", "origin", "user-agent", "cookie"}
+
+
+def _clean_headers(h) -> dict[str, str]:
+    # Only the headers the extension captures, and no line breaks (they'd inject extra HTTP headers).
+    if not isinstance(h, dict):
+        return {}
+    return {str(k): str(v) for k, v in h.items()
+            if str(k).lower() in SEND_HEADERS and not any(c in str(k) + str(v) for c in "\r\n\0")}
+
+
 def make_app(engine, vad_path: str, dictionary, favorites, allow_files: bool = False,
              on_engine_change=None) -> web.Application:
     from .ahead import AheadJobs
     from .asr import EngineManager
     from .pipeline import Pipeline
 
-    app = web.Application(middlewares=[origin_guard])
+    app = web.Application(middlewares=[origin_guard, bad_input], client_max_size=4 << 20)
     app["live_sockets"] = 0
     locked = engine if isinstance(engine, EngineManager) else EngineManager(engine)
     jobs = AheadJobs(locked, vad_path)
@@ -88,7 +108,7 @@ def make_app(engine, vad_path: str, dictionary, favorites, allow_files: bool = F
         url = body.get("url", "")
         if not (url.startswith(("http://", "https://")) or allow_files):
             return web.json_response({"error": "only http(s) media URLs are supported"}, status=400)
-        job = jobs.start(url, body.get("headers") or {}, float(body.get("playhead") or 0))
+        job = jobs.start(url, _clean_headers(body.get("headers")), float(body.get("playhead") or 0))
         err = await asyncio.get_running_loop().run_in_executor(None, job.wait_ready)
         if err:
             log.info("ahead mode unavailable for media from %s: %s", _host(url), err)
@@ -107,7 +127,9 @@ def make_app(engine, vad_path: str, dictionary, favorites, allow_files: bool = F
 
     async def ahead_refresh(req):
         b = await req.json()
-        return web.json_response({"ok": jobs.refresh(b.get("key", ""), b.get("url", ""), b.get("headers") or {})})
+        if not (str(b.get("url", "")).startswith(("http://", "https://")) or allow_files):
+            return web.json_response({"error": "only http(s) media URLs are supported"}, status=400)
+        return web.json_response({"ok": jobs.refresh(b.get("key", ""), b.get("url", ""), _clean_headers(b.get("headers")))})
 
     async def unload(_):
         for job in jobs.jobs.values():

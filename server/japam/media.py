@@ -2,23 +2,34 @@
 
 HLS (.m3u8) is downloaded by Python, segment by segment (with the browser's headers, AES-128
 decryption, odd segment extensions like .jpg/.html that ffmpeg would refuse), and piped into ffmpeg,
-which only decodes. Plain files (mp4/webm) are given to ffmpeg directly.
+which only decodes. Plain files (mp4/webm) go through a tiny 127.0.0.1 relay, so ffmpeg can seek in them
+without ever touching the network itself.
+
+Every download (playlist, segment, key, plain file, and every redirect) goes through the same checks:
+web links only, and never this computer or the home network unless the page itself is local. The check
+runs on the exact address being connected to, so DNS tricks (rebinding) can't sneak past it.
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import re
+import secrets
+import shutil
 import socket
 import subprocess
 import threading
+import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
 SAMPLE_RATE = 16000
 PCM_ARGS = ["-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "-"]
-# ffmpeg may only open web URLs (a site-controlled file could otherwise point it at local files).
-NET_ONLY = ["-protocol_whitelist", "http,https,tcp,tls,crypto"]
+# Size limits: a site can't make the server eat all the RAM with an endless "segment".
+MAX_PLAYLIST = 8 << 20
+MAX_SEGMENT = 64 << 20
 
 
 def _private_host(host: str | None) -> bool:
@@ -63,20 +74,146 @@ class _Guard(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url: str, headers: dict[str, str], timeout: float = 20, tries: int = 3, lan: bool = False) -> bytes:
+def _guarded_connect(lan: bool):
+    """socket.create_connection that refuses local/LAN addresses. It checks the address it actually
+    connects to, so a hostname that answers "public" first and "127.0.0.1" a second later can't win."""
+    def create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, *a, **kw):
+        host, port = address
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if not lan and any(not ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos):
+            raise RuntimeError(f"refusing link to this computer / local network: {host}")
+        err: OSError | None = None
+        for fam, typ, proto, _, addr in infos:
+            sock = socket.socket(fam, typ, proto)
+            try:
+                if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(timeout)
+                sock.connect(addr)
+                return sock
+            except OSError as e:
+                err = e
+                sock.close()
+        raise err or OSError(f"can't connect to {host}")
+    return create_connection
+
+
+def _conn_class(cls, lan: bool):
+    def make(*a, **kw):
+        c = cls(*a, **kw)
+        c._create_connection = _guarded_connect(lan)
+        return c
+    return make
+
+
+class _GuardedHTTP(urllib.request.HTTPHandler):
+    def __init__(self, lan: bool):
+        super().__init__()
+        self.lan = lan
+
+    def http_open(self, req):
+        return self.do_open(_conn_class(http.client.HTTPConnection, self.lan), req)
+
+
+class _GuardedHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, lan: bool):
+        super().__init__()
+        self.lan = lan
+
+    def https_open(self, req):
+        return self.do_open(_conn_class(http.client.HTTPSConnection, self.lan), req, context=self._context)
+
+
+def _opener(lan: bool) -> urllib.request.OpenerDirector:
+    proxies = {k: v for k, v in urllib.request.getproxies().items() if k in ("http", "https")}
+    if proxies:
+        # Behind a proxy the connection goes to the proxy, so only the link checks apply.
+        return urllib.request.build_opener(_Guard(lan))
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _GuardedHTTP(lan),
+                                       _GuardedHTTPS(lan), _Guard(lan))
+
+
+def fetch(url: str, headers: dict[str, str], timeout: float = 20, tries: int = 3, lan: bool = False,
+          cap: int = MAX_SEGMENT) -> bytes:
     _check_url(url, lan)
-    opener = urllib.request.build_opener(_Guard(lan))
+    opener = _opener(lan)
     last = None
     for _ in range(tries):
         try:
             req = urllib.request.Request(url, headers={k: v for k, v in headers.items() if v})
             with opener.open(req, timeout=timeout) as r:
-                return r.read()
+                data = r.read(cap + 1)
+            if len(data) > cap:
+                raise RuntimeError(f"download from {urlsplit(url).hostname} is too big (over {cap >> 20} MB)")
+            return data
         except RuntimeError:
-            raise  # refused by the guard: don't retry
+            raise  # refused by a check: don't retry
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, RuntimeError):
+                raise e.reason  # refused while connecting
+            last = e
         except Exception as e:  # network hiccup: retry
             last = e
     raise RuntimeError(f"download failed from {urlsplit(url).hostname}: {last}")
+
+
+class _Relay:
+    """127.0.0.1 relay for plain video files. ffmpeg reads (and seeks in) the file through it, and the
+    relay does the real download with the same checks as HLS, so ffmpeg itself never goes online and
+    can't be redirected anywhere. Only reachable with a random secret path, and only while it runs."""
+
+    def __init__(self, url: str, headers: dict[str, str], lan: bool):
+        self.error: str | None = None
+        opener, path = _opener(lan), "/" + secrets.token_urlsafe(16)
+        _check_url(url, lan)
+        relay = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_HEAD(self):
+                self.do_GET(body=False)
+
+            def do_GET(self, body=True):
+                if self.path != path:
+                    self.send_error(404)
+                    return
+                hdr = {k: v for k, v in headers.items() if v}
+                if self.headers.get("Range"):
+                    hdr["Range"] = self.headers["Range"]
+                req = urllib.request.Request(url, headers=hdr, method="GET" if body else "HEAD")
+                try:
+                    r = opener.open(req, timeout=20)
+                except urllib.error.HTTPError as e:
+                    self.send_response(e.code)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                except Exception as e:
+                    reason = getattr(e, "reason", e)
+                    relay.error = str(reason)[:300]
+                    self.send_error(502)
+                    return
+                with r:
+                    self.send_response(r.status)
+                    for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                        if r.headers.get(k):
+                            self.send_header(k, r.headers[k])
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    if body:
+                        try:
+                            shutil.copyfileobj(r, self.wfile, 256 << 10)
+                        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                            pass  # ffmpeg seeked or stopped
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}{path}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        threading.Thread(target=lambda: (self.server.shutdown(), self.server.server_close()), daemon=True).start()
 
 
 _ATTR = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
@@ -159,12 +296,12 @@ def parse_media_playlist(text: str, base: str) -> MediaPlaylist:
 
 
 def load_hls(url: str, headers: dict, lan: bool = False) -> MediaPlaylist:
-    text = fetch(url, headers, lan=lan).decode("utf-8", errors="replace")
+    text = fetch(url, headers, lan=lan, cap=MAX_PLAYLIST).decode("utf-8", errors="replace")
     if not text.lstrip().startswith("#EXTM3U"):
         raise RuntimeError("not an HLS playlist")
     sub = pick_media_playlist(text, url)
     if sub:
-        text = fetch(sub, headers, lan=lan).decode("utf-8", errors="replace")
+        text = fetch(sub, headers, lan=lan, cap=MAX_PLAYLIST).decode("utf-8", errors="replace")
         url = sub
     pl = parse_media_playlist(text, url)
     if not pl.segments:
@@ -190,6 +327,7 @@ class PcmStream:
         self.error: str | None = None
         self.feeder: threading.Thread | None = None
         self.duration: float | None = None  # known for HLS (sum of segment durations)
+        self.relay: _Relay | None = None
         if re.search(r"\.m3u8(\?|#|$)", url, re.I) or self._looks_hls():
             pl = load_hls(url, headers, self.lan)
             self.duration = pl.segments[-1].start + pl.segments[-1].dur
@@ -202,19 +340,17 @@ class PcmStream:
             self.feeder.start()
         else:
             self.start = pos
-            local = "://" not in url            # a file path: only the server's own tests/CLI pass these
-            if not local:
-                _check_url(url, self.lan)
-            cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"] + ([] if local else NET_ONLY)
-            hdr = {k: v for k, v in headers.items() if k.lower() != "user-agent"}
-            if hdr:
-                cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in hdr.items())]
-            ua = next((v for k, v in headers.items() if k.lower() == "user-agent"), None)
-            if ua:
-                cmd += ["-user_agent", ua]
+            cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"]
+            if "://" in url:
+                # ffmpeg only ever talks to our own relay on 127.0.0.1 (plain http, no other protocol).
+                self.relay = _Relay(url, headers, self.lan)
+                src = self.relay.url
+                cmd += ["-protocol_whitelist", "http,tcp"]
+            else:
+                src = url  # a file path: only the server's own tests/CLI pass these
             if pos > 0:
                 cmd += ["-ss", f"{pos:.2f}"]
-            self.proc = subprocess.Popen(cmd + ["-i", url, *PCM_ARGS], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.proc = subprocess.Popen(cmd + ["-i", src, *PCM_ARGS], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def _looks_hls(self) -> bool:
         if re.search(r"\.(mp4|webm|mkv|mov|m4v|mp3|m4a|aac|ogg)(\?|#|$)", self.url, re.I):
@@ -222,7 +358,7 @@ class PcmStream:
         try:
             _check_url(self.url, self.lan)
             req = urllib.request.Request(self.url, headers={**self.headers, "Range": "bytes=0-15"})
-            with urllib.request.build_opener(_Guard(self.lan)).open(req, timeout=10) as r:
+            with _opener(self.lan).open(req, timeout=10) as r:
                 return r.read(16).startswith(b"#EXTM3U")
         except Exception:
             return False
@@ -238,7 +374,7 @@ class PcmStream:
                 data = fetch(s.uri, self.headers, lan=self.lan)
                 if s.key and s.key["method"] == "AES-128":
                     if s.key["uri"] not in keys:
-                        keys[s.key["uri"]] = fetch(s.key["uri"], self.headers, lan=self.lan)
+                        keys[s.key["uri"]] = fetch(s.key["uri"], self.headers, lan=self.lan, cap=1 << 16)
                     iv = bytes.fromhex(s.key["iv"][2:]) if s.key.get("iv") else s.seq.to_bytes(16, "big")
                     data = _decrypt(data, keys[s.key["uri"]], iv)
                 elif s.key:
@@ -260,10 +396,15 @@ class PcmStream:
     def kill(self) -> None:
         if self.proc.poll() is None:
             self.proc.kill()
+        if self.relay:
+            self.relay.close()
 
     def wait(self) -> tuple[int, str]:
         rc = self.proc.wait()
         if self.feeder:
             self.feeder.join(timeout=5)
+        if self.relay:
+            self.relay.close()
+            self.error = self.error or self.relay.error
         err = self.error or self.proc.stderr.read().decode(errors="replace").strip().splitlines()[-1:] or ""
         return rc, err if isinstance(err, str) else (err[0] if err else "")

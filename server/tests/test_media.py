@@ -95,14 +95,14 @@ def read_all(stream: PcmStream) -> np.ndarray:
 
 @pytest.mark.parametrize("name", ["plain", "enc"])
 def test_hls_stream_decodes_from_python_download(hls_server, name):
-    s = PcmStream(f"{hls_server}/{name}/index.m3u8", {}, 0.0)
+    s = PcmStream(f"{hls_server}/{name}/index.m3u8", {"Referer": hls_server}, 0.0)
     audio = read_all(s)
     assert s.start == 0.0 and s.error is None
     assert abs(len(audio) / 16000 - TOTAL) < 0.5 and np.abs(audio).max() > 0.05
 
 
 def test_hls_seek_starts_at_segment_boundary(hls_server):
-    s = PcmStream(f"{hls_server}/plain/index.m3u8", {}, 17.0)
+    s = PcmStream(f"{hls_server}/plain/index.m3u8", {"Referer": hls_server}, 17.0)
     audio = read_all(s)
     assert 15.0 <= s.start <= 17.0
     assert abs((s.start + len(audio) / 16000) - TOTAL) < 0.5
@@ -126,7 +126,7 @@ class FakeWhisper:
 def test_whisper_engines_are_batched_and_mapped_to_media_time(hls_server):
     eng = FakeWhisper()
     jobs = AheadJobs(EngineManager(eng), str(VAD_PATH))
-    job = jobs.start(f"{hls_server}/plain/index.m3u8", {})
+    job = jobs.start(f"{hls_server}/plain/index.m3u8", {"Referer": hls_server})
     end = time.time() + 20
     while job.state != "done" and time.time() < end:
         time.sleep(0.1)
@@ -156,7 +156,7 @@ def test_slow_model_overtaken_by_playback_keeps_going_and_drafts_cover(hls_serve
     """The reported bug: with a slow model, playback overtaking it made it restart forever (no subs)."""
     eng = SlowWhisper(delay=8.0)
     jobs = AheadJobs(EngineManager(eng), str(VAD_PATH))
-    job = jobs.start(f"{hls_server}/plain/index.m3u8", {})
+    job = jobs.start(f"{hls_server}/plain/index.m3u8", {"Referer": hls_server})
     assert job.wait_ready() is None
     t = 0.0
     for _ in range(20):          # play at ~5x speed: far faster than the 8 s-per-batch model
@@ -192,7 +192,7 @@ def test_switching_model_never_holds_two_models(hls_server):
     mgr = EM(old, factory=factory)
     jobs = AheadJobs(mgr, str(VAD_PATH))
     mgr.on_switch.append(jobs.reset_all)
-    job = jobs.start(f"{hls_server}/plain/index.m3u8", {})
+    job = jobs.start(f"{hls_server}/plain/index.m3u8", {"Referer": hls_server})
     assert job.wait_ready() is None
     end = time.time() + 10
     while "old-pass-start" not in events and time.time() < end:
@@ -213,3 +213,21 @@ def test_playlist_cannot_read_local_files():
         fetch(pl.segments[0].uri, {})
     with pytest.raises(RuntimeError, match="non-http"):
         fetch("ftp://x/y", {})
+
+
+def test_public_page_cannot_reach_local_network(hls_server):
+    from japam.media import _Guard, fetch, lan_allowed
+    url = f"{hls_server}/plain/index.m3u8"
+    # no Referer, or a public one: localhost / LAN links are refused
+    for h in ({}, {"Referer": "https://8.8.8.8/watch"}):
+        assert not lan_allowed(h)
+        with pytest.raises(RuntimeError, match="local network"):
+            fetch(url, h, lan=lan_allowed(h))
+    for bad in ("http://192.168.1.1/admin", "http://10.0.0.5/x", "http://[::1]:8765/storage", "http://169.254.169.254/"):
+        with pytest.raises(RuntimeError, match="local network"):
+            fetch(bad, {})
+    # a local page (home media server, test pages) may use local links
+    assert lan_allowed({"Referer": hls_server}) and fetch(url, {}, lan=True).startswith(b"#EXTM3U")
+    # redirects are checked too: a public link can't bounce to a local address
+    with pytest.raises(RuntimeError, match="local network"):
+        _Guard(False).redirect_request(None, None, 302, "", {}, "http://127.0.0.1:8765/favorites")

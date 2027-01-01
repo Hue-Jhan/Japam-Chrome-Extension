@@ -8,7 +8,7 @@ Chrome extension that puts Romaji (and Japanese) subtitles on top of anime and a
 
 This extension takes the audio as soon as you start it and hit play, and starts writing down what they say in Japanese, turns it into Romaji and shows it on the video, synced with the audio. 
 
-You might wanna pause the video for a few seconds so that the translations doesn't catch up with the video and the subs show up on time. After a few minutes the whole episode is done and the model gets kicked out of RAM. If the stream can't be read (DRM, weird players) it falls back to listening to the tab, about 1 second behind.
+You might wanna pause the video for a few seconds so the transcription gets ahead of the video and the subs show up on time. After a few minutes the whole episode is done and the model gets kicked out of RAM. If the stream can't be read (DRM, weird players) it falls back to listening to the tab, about 1 second behind.
 
 Works on players inside iframes too (most anime sites hide the player in an iframe from another domain), in fullscreen, and keeps working when you switch to the next episode.
 
@@ -31,11 +31,11 @@ Works on players inside iframes too (most anime sites hide the player in an ifra
 
 Two parts: the extension (JavaScript, Chrome Manifest V3) that finds the video and draws the subs, and a small Python server on your computer that does the AI part.
 
-**Extension.** `background.js` watches the network requests of the tab to catch the video streams and keeps track of which frame has the player. `content.js` runs inside every frame, finds the `<video>`, reports it, and draws the subtitles in a shadow DOM so the site's CSS can't mess them up. The popup and the side panel talk to the background through messages. For live mode `offscreen.js` captures the tab audio and sends it to the server over a WebSocket.
+**Extension:** `background.js` watches the network requests of the tab to catch the video streams and keeps track of which frame has the player. `content.js` runs inside every frame, finds the `<video>`, reports it, and draws the subtitles in a shadow DOM so the site's CSS can't mess them up. The popup and the side panel talk to the background through messages. For live mode `offscreen.js` captures the tab audio and sends it to the server over a WebSocket.
 
-**Server.** aiohttp server on `127.0.0.1` only, chrome launches it through native messaging (`host.py`) when you press Start, with a new secret token every time, and it dies together with Chrome. In ahead mode `media.py` downloads the HLS segments with the same headers your browser used and pipes them to ffmpeg, `ahead.py` runs two lanes at once, a fast one with ReazonSpeech for draft lines near where you are, and one with the model you picked for the final lines.
+**Server:** aiohttp server on `127.0.0.1` only, chrome launches it through native messaging (`host.py`) when you press Start, with a new secret token every time, and it dies together with Chrome. In ahead mode `media.py` downloads the HLS segments with the same headers your browser used and pipes them to ffmpeg, `ahead.py` runs two lanes at once, a fast one with ReazonSpeech for draft lines near where you are, and one with the model you picked for the final lines.
 
-**AI.** Silero VAD cuts the audio where people talk, then a speech model turns each piece into Japanese text:
+**AI:** Silero VAD cuts the audio where people talk, then a speech model turns each piece into Japanese text:
 
 | Model | Speed (i7-13620H, CPU) | RAM | Notes |
 |---|---|---|---|
@@ -47,7 +47,7 @@ Two parts: the extension (JavaScript, Chrome Manifest V3) that finds the video a
 
 Whisper runs with faster-whisper (int8), ReazonSpeech and the VAD with sherpa-onnx. Before loading a model it checks free RAM and refuses if it would leave less than 1.5 GB (it crashed my pc once). The Japanese text is split into words with fugashi + unidic, turned into Romaji with cutlet, and words are looked up in JMdict stored in SQLite.
 
-Your favourites are in `server/data/favorites.sqlite`, the history only lives in Chrome's memory and is gone when you close the tab, Whisper models go in `~/.cache/huggingface`. The server only accepts requests with the token and ignores web pages. The stream links it downloads come from websites, so it only accepts http/https links, otherwise a malicious site could hand it a link to a file on your disk instead of a video.
+Your favourites are in `server/data/favorites.sqlite`, the history only lives in Chrome's memory and is gone when you close the tab, Whisper models go in `~/.cache/huggingface`. The server only accepts requests with the token and ignores web pages. The stream links it downloads come from websites, so it only accepts normal web links: a malicious (or hacked) site can't hand it a link to a file on your disk, or to your router and other devices on your home network, instead of a video.
 
 ```
 install.sh · start.sh    setup / run the server by hand
@@ -65,7 +65,7 @@ test/                    local test pages (iframe player, episode switching)
 - Python 3.11 to 3.13 and `ffmpeg`.
 - 2 GB of free RAM for the default model, about 4 GB for Whisper large-v3. No GPU needed.
 - About 250 MB of disk, plus 0.5 to 3 GB for each Whisper model.
-- Sites with DRM (Netflix, Crunchyroll) can't be downloaded, there it falls back to live mode and you might need a GPU.
+- Sites with DRM (Netflix, Crunchyroll) can't be downloaded, there it falls back to live mode (still runs fine on CPU).
 
 ### Installing
 

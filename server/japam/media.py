@@ -6,7 +6,9 @@ which only decodes. Plain files (mp4/webm) are given to ffmpeg directly.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
+import socket
 import subprocess
 import threading
 import urllib.request
@@ -19,21 +21,59 @@ PCM_ARGS = ["-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "-"]
 NET_ONLY = ["-protocol_whitelist", "http,https,tcp,tls,crypto"]
 
 
-def _check_url(url: str) -> None:
+def _private_host(host: str | None) -> bool:
+    """True if the host is this computer or the local network (router, NAS, other PCs...)."""
+    if not host:
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False  # doesn't resolve: the download fails anyway
+    return any(not ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+
+
+def lan_allowed(headers: dict[str, str]) -> bool:
+    """Links into the local network are only OK when the page itself is local (a home media server,
+    the test pages). A public site must never make the server download from 192.168.x.x / localhost.
+    The browser sets Referer/Origin, so a website can't fake a local one."""
+    for k, v in headers.items():
+        if k.lower() in ("referer", "origin") and v and "://" in v:
+            return _private_host(urlsplit(v).hostname)
+    return False
+
+
+def _check_url(url: str, lan: bool = False) -> None:
     # Playlists come from websites: a segment/key URI like file:///home/... or ftp:// must never be
-    # read (urllib would). Only web URLs are allowed.
+    # read (urllib would). Only web URLs are allowed, and no local-network ones unless `lan`.
     if not url.lower().startswith(("http://", "https://")):
         raise RuntimeError(f"refusing non-http(s) URL in playlist: {url.split(':', 1)[0]}:")
+    if not lan and _private_host(urlsplit(url).hostname):
+        raise RuntimeError(f"refusing link to this computer / local network: {urlsplit(url).hostname}")
 
 
-def fetch(url: str, headers: dict[str, str], timeout: float = 20, tries: int = 3) -> bytes:
-    _check_url(url)
+class _Guard(urllib.request.HTTPRedirectHandler):
+    """Re-checks every redirect, so a public link can't bounce the server to a local address."""
+
+    def __init__(self, lan: bool):
+        super().__init__()
+        self.lan = lan
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_url(newurl, self.lan)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url: str, headers: dict[str, str], timeout: float = 20, tries: int = 3, lan: bool = False) -> bytes:
+    _check_url(url, lan)
+    opener = urllib.request.build_opener(_Guard(lan))
     last = None
     for _ in range(tries):
         try:
             req = urllib.request.Request(url, headers={k: v for k, v in headers.items() if v})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with opener.open(req, timeout=timeout) as r:
                 return r.read()
+        except RuntimeError:
+            raise  # refused by the guard: don't retry
         except Exception as e:  # network hiccup: retry
             last = e
     raise RuntimeError(f"download failed from {urlsplit(url).hostname}: {last}")
@@ -118,13 +158,13 @@ def parse_media_playlist(text: str, base: str) -> MediaPlaylist:
     return pl
 
 
-def load_hls(url: str, headers: dict) -> MediaPlaylist:
-    text = fetch(url, headers).decode("utf-8", errors="replace")
+def load_hls(url: str, headers: dict, lan: bool = False) -> MediaPlaylist:
+    text = fetch(url, headers, lan=lan).decode("utf-8", errors="replace")
     if not text.lstrip().startswith("#EXTM3U"):
         raise RuntimeError("not an HLS playlist")
     sub = pick_media_playlist(text, url)
     if sub:
-        text = fetch(sub, headers).decode("utf-8", errors="replace")
+        text = fetch(sub, headers, lan=lan).decode("utf-8", errors="replace")
         url = sub
     pl = parse_media_playlist(text, url)
     if not pl.segments:
@@ -146,11 +186,12 @@ class PcmStream:
 
     def __init__(self, url: str, headers: dict, pos: float):
         self.url, self.headers = url, headers
+        self.lan = lan_allowed(headers)
         self.error: str | None = None
         self.feeder: threading.Thread | None = None
         self.duration: float | None = None  # known for HLS (sum of segment durations)
         if re.search(r"\.m3u8(\?|#|$)", url, re.I) or self._looks_hls():
-            pl = load_hls(url, headers)
+            pl = load_hls(url, headers, self.lan)
             self.duration = pl.segments[-1].start + pl.segments[-1].dur
             i = pl.index_at(pos)
             self.start = pl.segments[i].start
@@ -163,7 +204,7 @@ class PcmStream:
             self.start = pos
             local = "://" not in url            # a file path: only the server's own tests/CLI pass these
             if not local:
-                _check_url(url)
+                _check_url(url, self.lan)
             cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"] + ([] if local else NET_ONLY)
             hdr = {k: v for k, v in headers.items() if k.lower() != "user-agent"}
             if hdr:
@@ -179,8 +220,9 @@ class PcmStream:
         if re.search(r"\.(mp4|webm|mkv|mov|m4v|mp3|m4a|aac|ogg)(\?|#|$)", self.url, re.I):
             return False
         try:
+            _check_url(self.url, self.lan)
             req = urllib.request.Request(self.url, headers={**self.headers, "Range": "bytes=0-15"})
-            with urllib.request.urlopen(req, timeout=10) as r:
+            with urllib.request.build_opener(_Guard(self.lan)).open(req, timeout=10) as r:
                 return r.read(16).startswith(b"#EXTM3U")
         except Exception:
             return False
@@ -191,12 +233,12 @@ class PcmStream:
         try:
             for s in segments:
                 if s.init and s.init != sent_init:
-                    self.proc.stdin.write(fetch(s.init, self.headers))
+                    self.proc.stdin.write(fetch(s.init, self.headers, lan=self.lan))
                     sent_init = s.init
-                data = fetch(s.uri, self.headers)
+                data = fetch(s.uri, self.headers, lan=self.lan)
                 if s.key and s.key["method"] == "AES-128":
                     if s.key["uri"] not in keys:
-                        keys[s.key["uri"]] = fetch(s.key["uri"], self.headers)
+                        keys[s.key["uri"]] = fetch(s.key["uri"], self.headers, lan=self.lan)
                     iv = bytes.fromhex(s.key["iv"][2:]) if s.key.get("iv") else s.seq.to_bytes(16, "big")
                     data = _decrypt(data, keys[s.key["uri"]], iv)
                 elif s.key:

@@ -70,6 +70,10 @@
     card.append(actions);
     if (line?.ja) card.append(el("div", "jp-ctx", `「${line.ja}」`));
 
+    const markSaved = () => { save.textContent = "★ Saved"; save.classList.add("jp-saved"); };
+    // Already in favourites (this word or another form of it)? Show it, instead of offering to save again.
+    send({ type: "fav-has", word: token.surface, lemma: token.lemma }).then((r) => { if (r?.saved) markSaved(); });
+
     let meanings = "";
     send({ type: "lookup", word: token.surface, lemma: token.lemma }).then((res) => {
       body.textContent = "";
@@ -99,7 +103,7 @@
         word: token.surface, lemma: token.lemma, reading: toHira(token.reading), romaji: token.romaji,
         meanings, sentence: line?.ja || "", sentence_romaji: line?.romaji || "",
       } });
-      if (r?.id) { save.textContent = "★ Saved"; save.classList.add("jp-saved"); }
+      if (r?.id) markSaved();
       else save.textContent = "☆ Save failed, server offline?";
     });
     return card;

@@ -171,6 +171,9 @@ def make_app(engine, vad_path: str, dictionary, favorites, allow_files: bool = F
     async def fav_list(req):
         return web.json_response(favorites.search(req.query.get("q", "")))
 
+    async def fav_has(req):
+        return web.json_response({"saved": favorites.has(req.query.get("word", ""), req.query.get("lemma", ""))})
+
     async def fav_add(req):
         return web.json_response({"id": favorites.add(await req.json())})
 
@@ -246,6 +249,7 @@ def make_app(engine, vad_path: str, dictionary, favorites, allow_files: bool = F
     app.router.add_get("/lookup", lookup)
     app.router.add_get("/favorites", fav_list)
     app.router.add_post("/favorites", fav_add)
+    app.router.add_get("/favorites/has", fav_has)
     app.router.add_delete("/favorites/{id}", fav_delete)
     app.router.add_post("/favorites/delete", fav_delete_many)
     app.router.add_post("/favorites/order", fav_order)

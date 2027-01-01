@@ -19,7 +19,8 @@ def tokenize_line(ja: str) -> list[dict]:
 
     Consecutive morphemes that cutlet writes without a space between them
     (verb + auxiliaries, e.g. 食べ+ちゃっ+た -> "tabechatta") become one word.
-    The word's lemma is the base form of its first content morpheme.
+    The word's lemma is the base form of its first content morpheme, except for compounds made of a
+    prefix/nouns/suffixes (新+時代 -> 新時代, お+茶 -> お茶): there it is the whole compound, not just 新.
     """
     ja = ja.strip()
     if not ja:
@@ -31,7 +32,9 @@ def tokenize_line(ja: str) -> list[dict]:
     for w, rt in zip(words, rtoks):
         is_punct = (w.feature.pos1 or "").startswith(("補助記号", "空白"))
         if cur is None:
-            cur = {"surface": "", "reading": "", "romaji": "", "lemma": "", "pos": ""}
+            cur = {"surface": "", "reading": "", "romaji": "", "lemma": "", "pos": "", "_m": []}
+        if not is_punct:
+            cur["_m"].append(w)
         cur["surface"] += w.surface
         cur["reading"] += (w.feature.kana or "") if not is_punct else ""
         r = rt.surface
@@ -46,6 +49,15 @@ def tokenize_line(ja: str) -> list[dict]:
             cur = None
     if cur is not None:
         out.append(cur)
+    for t in out:
+        stem = []
+        for w in t.pop("_m"):
+            if (w.feature.pos1 or "") not in ("接頭辞", "名詞", "接尾辞"):
+                break
+            stem.append(w)
+        if len(stem) >= 2:
+            t["lemma"] = "".join(w.surface for w in stem[:-1]) + _base_form(stem[-1])
+            t["pos"] = "名詞"
     # Merge words that are pure punctuation into the previous word.
     merged: list[dict] = []
     for t in out:

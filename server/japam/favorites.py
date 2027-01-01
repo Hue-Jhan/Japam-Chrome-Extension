@@ -24,12 +24,40 @@ class Favorites:
         if "pos" not in cols:  # manual order (drag & drop); older databases: newest first, as before
             self.con.execute("ALTER TABLE favorites ADD COLUMN pos REAL")
             self.con.execute("UPDATE favorites SET pos = -id")
+        if self.con.execute("PRAGMA user_version").fetchone()[0] < 1:
+            self._fix_compound_lemmas()
+            self.con.execute("PRAGMA user_version = 1")
         self.con.commit()
+
+    def _fix_compound_lemmas(self) -> None:
+        # Older versions stored only the first piece of a compound as its dictionary form (新時代 -> 新),
+        # which made different words look the same. Recompute it from the saved word.
+        try:
+            from .text import tokenize_line
+        except Exception:
+            return
+        for r in self.con.execute("SELECT id, word, lemma FROM favorites").fetchall():
+            toks = tokenize_line(r["word"] or "")
+            if len(toks) == 1 and toks[0]["lemma"] and toks[0]["lemma"] != r["lemma"]:
+                try:
+                    self.con.execute("UPDATE favorites SET lemma=? WHERE id=?", (toks[0]["lemma"], r["id"]))
+                except sqlite3.IntegrityError:
+                    pass  # an identical row already exists: leave it
+
+    # Same word = same dictionary form (食べた and 食べる are one favourite), or the same text if there is none.
+    _KEY = "COALESCE(NULLIF(lemma, ''), word)"
+
+    def _find(self, word: str, lemma: str):
+        return self.con.execute(f"SELECT id FROM favorites WHERE {self._KEY} = ?", (lemma or word,)).fetchone()
+
+    def has(self, word: str, lemma: str = "") -> bool:
+        with self.lock:
+            return self._find(word, lemma) is not None
 
     def add(self, item: dict) -> int:
         vals = [str(item.get(f) or "") for f in FIELDS]
         with self.lock:
-            row = self.con.execute("SELECT id FROM favorites WHERE word=? AND lemma=?", (vals[0], vals[1])).fetchone()
+            row = self._find(vals[0], vals[1])
             if row:
                 return row["id"]
             top = self.con.execute("SELECT MIN(pos) FROM favorites").fetchone()[0]

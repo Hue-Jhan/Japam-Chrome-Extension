@@ -40,6 +40,7 @@ export const api = {
   health: () => req("/health", {}, 4000, false),
   lookup: (word, lemma) =>
     req(`/lookup?word=${encodeURIComponent(word || "")}&lemma=${encodeURIComponent(lemma || "")}`),
+  favHas: (word, lemma) => req(`/favorites/has?word=${encodeURIComponent(word || "")}&lemma=${encodeURIComponent(lemma || "")}`),
   favSearch: (q) => req(`/favorites?q=${encodeURIComponent(q || "")}`),
   favAdd: (item) =>
     req("/favorites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(item) }),

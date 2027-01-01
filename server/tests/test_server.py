@@ -176,3 +176,18 @@ def test_header_injection_dropped():
     from japam.server import _clean_headers
     h = _clean_headers({"Referer": "https://a/", "Cookie": "x=1\r\nX-Evil: 1", "Authorization": "t", "Host": "h"})
     assert h == {"Referer": "https://a/"}
+
+
+async def test_favorites_no_duplicates_and_saved_flag(client):
+    a = await (await client.post("/favorites", json={"word": "食べた", "lemma": "食べる", "romaji": "tabeta"})).json()
+    # the same word again, or another form of the same dictionary word, is the same favourite
+    b = await (await client.post("/favorites", json={"word": "食べた", "lemma": "食べる"})).json()
+    c = await (await client.post("/favorites", json={"word": "食べる", "lemma": "食べる"})).json()
+    assert a["id"] == b["id"] == c["id"]
+    assert len(await (await client.get("/favorites")).json()) == 1
+    assert (await (await client.get("/favorites/has?word=食べて&lemma=食べる")).json())["saved"] is True
+    assert (await (await client.get("/favorites/has?word=飲む&lemma=飲む")).json())["saved"] is False
+    # no dictionary form: compared by the text itself
+    d = await (await client.post("/favorites", json={"word": "ワンナ", "lemma": ""})).json()
+    e = await (await client.post("/favorites", json={"word": "ワンナ"})).json()
+    assert d["id"] == e["id"] != a["id"]

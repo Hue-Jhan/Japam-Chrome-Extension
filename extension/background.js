@@ -383,7 +383,7 @@ async function onServerEvent(ev) {
 // Content scripts live inside web pages, so they only get the few messages they need. Everything else
 // (start, pick a video, stop the server, delete favourites...) is for Japam's own pages only.
 const FROM_PAGES = new Set(["video-report", "ahead-poll", "transcript-save", "get-transcript", "history-add",
-  "subs", "lookup", "fav-add"]);
+  "subs", "lookup", "fav-add", "fav-has"]);
 const isOwnPage = (sender) => sender.id === chrome.runtime.id && (sender.url || "").startsWith(chrome.runtime.getURL(""));
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -465,6 +465,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case "lookup": return api.lookup(msg.word, msg.lemma);
       case "fav-add": return api.favAdd(msg.item);
+      case "fav-has": return api.favHas(msg.word, msg.lemma);
       case "fav-search": return api.favSearch(msg.q);
       case "fav-delete": return api.favDelete(msg.id);
     }

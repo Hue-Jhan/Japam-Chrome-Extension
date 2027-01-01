@@ -122,3 +122,17 @@ def test_delete_model_follows_hf_links(tmp_path, monkeypatch):
     assert storage._size(a) == 1010
     assert storage.delete_model("fake") == 1000
     assert not a.exists() and not weights.exists() and common.exists()  # shared blob kept
+
+
+def test_old_compound_lemmas_fixed_once(tmp_path):
+    import sqlite3
+    from japam.favorites import Favorites
+    db = tmp_path / "f.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE favorites (id INTEGER PRIMARY KEY, word TEXT, lemma TEXT, reading TEXT, romaji TEXT,"
+                " meanings TEXT, sentence TEXT, sentence_romaji TEXT, created_at TEXT, UNIQUE(word, lemma))")
+    con.execute("INSERT INTO favorites (word, lemma) VALUES ('新時代', '新'), ('食べた', '食べる')")
+    con.commit(); con.close()
+    f = Favorites(db)
+    assert {r["word"]: r["lemma"] for r in f.search()} == {"新時代": "新時代", "食べた": "食べる"}
+    assert f.has("新時代", "新時代") and not f.has("新", "新")

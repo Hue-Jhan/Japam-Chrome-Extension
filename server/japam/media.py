@@ -30,6 +30,8 @@ PCM_ARGS = ["-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "-"]
 # Size limits: a site can't make the server eat all the RAM with an endless "segment".
 MAX_PLAYLIST = 8 << 20
 MAX_SEGMENT = 64 << 20
+# Containers ffmpeg may open for plain files. None of them can point ffmpeg at other URLs.
+MEDIA_FORMATS = "mov,mp4,matroska,webm,mp3,aac,ogg,wav,flac,mpegts,flv,avi"
 
 
 def _private_host(host: str | None) -> bool:
@@ -43,13 +45,25 @@ def _private_host(host: str | None) -> bool:
     return any(not ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
 
 
+def _local_literal(host: str | None) -> bool:
+    """A literal private/loopback IP, or "localhost". Never a DNS name: a site controls its own DNS and
+    could make its name resolve to 127.0.0.1 or 192.168.x.x to switch local access on."""
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return not ipaddress.ip_address(host.strip("[]").split("%")[0]).is_global
+    except ValueError:
+        return False
+
+
 def lan_allowed(headers: dict[str, str]) -> bool:
-    """Links into the local network are only OK when the page itself is local (a home media server,
-    the test pages). A public site must never make the server download from 192.168.x.x / localhost.
-    The browser sets Referer/Origin, so a website can't fake a local one."""
+    """Links into the local network are only OK when the page itself is on a local address (a home media
+    server opened by IP, the test pages). The browser sets Referer/Origin, so a website can't fake one."""
     for k, v in headers.items():
         if k.lower() in ("referer", "origin") and v and "://" in v:
-            return _private_host(urlsplit(v).hostname)
+            return _local_literal(urlsplit(v).hostname)
     return False
 
 
@@ -196,7 +210,10 @@ class _Relay:
                     return
                 with r:
                     self.send_response(r.status)
-                    for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                    # Never pass the site's Content-Type on: a "video" labelled as a playlist would make
+                    # ffmpeg follow the URLs inside it by itself.
+                    self.send_header("Content-Type", "application/octet-stream")
+                    for k in ("Content-Length", "Content-Range", "Accept-Ranges"):
                         if r.headers.get(k):
                             self.send_header(k, r.headers[k])
                     self.send_header("Connection", "close")
@@ -345,7 +362,9 @@ class PcmStream:
                 # ffmpeg only ever talks to our own relay on 127.0.0.1 (plain http, no other protocol).
                 self.relay = _Relay(url, headers, self.lan)
                 src = self.relay.url
-                cmd += ["-protocol_whitelist", "http,tcp"]
+                # ...and only as a plain media file: playlist-like formats (hls, dash, concat...) would
+                # let a site make ffmpeg open other URLs itself, past every check.
+                cmd += ["-protocol_whitelist", "http,tcp", "-format_whitelist", MEDIA_FORMATS]
             else:
                 src = url  # a file path: only the server's own tests/CLI pass these
             if pos > 0:

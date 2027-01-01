@@ -260,3 +260,43 @@ def test_downloads_are_size_capped(hls_server):
     from japam.media import fetch
     with pytest.raises(RuntimeError, match="too big"):
         fetch(f"{hls_server}/long.wav", {}, lan=True, cap=1000)
+
+
+def test_fake_mp4_playlist_cannot_make_ffmpeg_fetch_urls():
+    # a ".mp4" that is really an HLS playlist (with the HLS content type) must not make ffmpeg open
+    # the URLs inside it by itself
+    hits = []
+
+    class Canary(SimpleHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            hits.append(self.path); self.send_response(404); self.end_headers()
+    canary = ThreadingHTTPServer(("127.0.0.1", 0), Canary)
+    threading.Thread(target=canary.serve_forever, daemon=True).start()
+    body = (f'#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-KEY:METHOD=AES-128,URI="http://127.0.0.1:'
+            f'{canary.server_address[1]}/key"\n#EXTINF:1,\nhttp://127.0.0.1:{canary.server_address[1]}/s.ts\n').encode()
+
+    class Evil(SimpleHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            self.send_response(200); self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    evil = ThreadingHTTPServer(("127.0.0.1", 0), Evil)
+    threading.Thread(target=evil.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{evil.server_address[1]}"
+    s = PcmStream(f"{base}/v.mp4", {"Referer": base}, 0.0)
+    read_all(s)
+    s.wait()
+    time.sleep(0.3)
+    canary.shutdown(); evil.shutdown()
+    assert hits == []
+
+
+def test_lan_needs_a_literal_local_address_not_dns():
+    from japam.media import lan_allowed
+    assert lan_allowed({"Referer": "http://127.0.0.1:8701/"}) and lan_allowed({"Referer": "http://192.168.1.5/"})
+    assert lan_allowed({"Referer": "http://localhost:3000/"}) and lan_allowed({"Origin": "http://[::1]:8080"})
+    # a DNS name never enables it, even one that resolves to a local address (a site controls its DNS)
+    assert not lan_allowed({"Referer": "http://localhost.evil.example/"})
+    assert not lan_allowed({"Referer": "http://127.0.0.1.nip.io/"})
+    assert not lan_allowed({"Referer": "https://8.8.8.8/"}) and not lan_allowed({})

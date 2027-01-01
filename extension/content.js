@@ -14,7 +14,7 @@
   let cardOpen = false, pausedByUs = false, currentLine = null;
   // capture mode: "ahead" = server has the lines before they're spoken (we sync to currentTime),
   //               "live"  = lines arrive ~0.5-1 s after they're spoken
-  let mode = null, key = null, lastBest = 0, iAmTarget = false;
+  let mode = null, key = null, lastBest = 0, lastOther = undefined, iAmTarget = false;
   let aheadLines = [], have = 0, epoch = 0, aheadState = "", processedUntil = 0, aheadRanges = [];
   let aheadInfo = {};  // final_until, draft_ranges, speed, duration, model from the server
   let aheadTimer = 0, syncTimer = 0, polling = false;
@@ -73,7 +73,7 @@
       const r = await send({ type: "video-report", area, src, sig, page: location.href, videos: describeVideos(v) });
       if (r && typeof r.capturing === "boolean") applyCapture(r);
     } else if (capturing) {
-      iAmTarget = isMine(lastBest);
+      iAmTarget = isMine(lastBest, lastOther);
     }
   }
   const scanTimer = setInterval(scan, 1500);
@@ -127,8 +127,11 @@
     const parent = fs && fs.tagName !== "VIDEO" ? fs : document.documentElement;
     if (host.parentNode !== parent) parent.appendChild(host);
   }
-  document.addEventListener("fullscreenchange", () => { attachHost(); kick(); });
-  document.addEventListener("webkitfullscreenchange", () => { attachHost(); kick(); });
+  // Entering/leaving fullscreen changes the video's size: tell the worker right away (and again once
+  // the resize animation has settled) instead of waiting for the next regular scan.
+  function onResize() { attachHost(); kick(); for (const ms of [0, 300, 1000]) setTimeout(() => scan(true), ms); }
+  document.addEventListener("fullscreenchange", onResize);
+  document.addEventListener("webkitfullscreenchange", onResize);
 
   function applySettings() {
     if (!ui) return;
@@ -155,7 +158,7 @@
     w.bottom = `${Math.max(0, innerHeight - r.bottom + r.height * settings.offset)}px`;
     w.maxWidth = `${Math.max(240, r.width * 0.92)}px`;
     ui.badge.style.left = `${r.left + 12}px`;
-    ui.badge.style.top = `${r.top + 22}px`;
+    ui.badge.style.top = `${r.top + 42}px`;
     if (visible()) raf = requestAnimationFrame(place);
   }
   const visible = () => ui && (!ui.line.classList.contains("hidden") || !ui.dot.classList.contains("hidden") || cardOpen
@@ -306,7 +309,8 @@
   function applyCapture(m) {
     capturing = !!m.capturing;
     lastBest = m.bestArea || 0;
-    iAmTarget = capturing && isMine(lastBest);
+    if (typeof m.otherArea === "number") lastOther = m.otherArea;
+    iAmTarget = capturing && isMine(lastBest, lastOther);
     if (m.key !== key || m.mode !== mode) {
       aheadLines = []; displayLines = []; have = 0; epoch = 0; shownIds.clear(); savedComplete = false;
     }
@@ -340,9 +344,10 @@
 
   // Lines are broadcast to every frame; act only in the frame holding the tab's biggest video
   // (or the top frame when no frame has one).
-  function isMine(best) {
+  function isMine(best, other) {
     const [v, area] = biggestVideo();
     if (v) video = v;
+    if (typeof other === "number") return area > 0 ? area >= other * 0.9 : !best && window === window.top;
     if (!best) return window === window.top;
     return area > 0 && area >= best * 0.9;
   }
@@ -376,8 +381,11 @@
       if (!r || r.error && !r.lines) return;
       if (r.stop) { stopAhead(); return; }
       lastBest = r.bestArea || lastBest;
-      iAmTarget = isMine(lastBest);
-      if (!iAmTarget) { stopAhead(); hideLine(); return; }
+      if (typeof r.otherArea === "number") lastOther = r.otherArea;
+      iAmTarget = isMine(lastBest, lastOther);
+      // Not the player frame right now: hide, but keep polling so it comes back by itself at once
+      // (e.g. the player is being resized after leaving fullscreen).
+      if (!iAmTarget) { hideLine(); ui?.badge.classList.add("hidden"); return; }
       let changed = false;
       if (r.epoch !== epoch) { epoch = r.epoch; aheadLines = []; shownIds.clear(); changed = true; }
       if (r.lines?.length) {
@@ -491,7 +499,7 @@
     if (msg.type === "capture-state") { lastArea = -1; applyCapture(msg); return; }
     if (msg.type === "report-now") { scan(true); return; }
     if (msg.type === "get-playhead") {
-      if (!isMine(msg.bestArea || 0) || !video) return;
+      if (!isMine(msg.bestArea || 0, lastOther) || !video) return;
       reply({ t: video.currentTime });
       return;
     }
@@ -504,7 +512,7 @@
       if (iAmTarget && video) { video.currentTime = msg.t; if (mode === "ahead") syncAhead(); }
       return;
     }
-    if (!isMine(msg.bestArea || 0)) return;
+    if (!isMine(msg.bestArea || 0, lastOther)) return;
     capturing = true; iAmTarget = true;
     if (msg.type === "line") {
       // Live mode: place the line on the video timeline (it ended ~asr+VAD-tail ago).

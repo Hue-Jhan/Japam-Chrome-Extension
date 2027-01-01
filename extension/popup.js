@@ -31,8 +31,14 @@ async function refresh() {
 
 $("toggle").addEventListener("click", async () => {
   const here = state.capturing && state.tabId === tab.id;
-  $("toggle").disabled = true;
-  if (!here) $("hint").textContent = "Starting the speech server…";
+  const t = $("toggle");
+  t.disabled = true;
+  if (!here) {
+    // Turn red right away: starting the server and finding the stream takes a few seconds.
+    t.textContent = "Starting…"; t.classList.add("stop");
+    $("status").className = "pill live"; $("status").textContent = "starting";
+    $("hint").textContent = "Starting the speech server and finding the video's audio…";
+  } else { t.textContent = "Stopping…"; t.classList.remove("stop"); }
   const r = await chrome.runtime.sendMessage(here ? { type: "stop" } : { type: "start", tabId: tab.id });
   if (r?.error) $("hint").textContent = `Error: ${r.error}`;
   await refresh();

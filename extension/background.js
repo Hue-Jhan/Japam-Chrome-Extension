@@ -308,6 +308,13 @@ function notifyTab(tabId, msg) {
 function bestArea(tabId) {
   return bestFrame(tabId)?.[1].area || 0;
 }
+// Biggest video in the *other* frames. A frame compares its own live size against this, so its own
+// old size (e.g. still the fullscreen size right after leaving fullscreen) can't make it lose to itself.
+function otherArea(tabId, frameId) {
+  let best = 0;
+  for (const [id, f] of liveFrames(tabId)) if (id !== frameId && f.area > best) best = f.area;
+  return best;
+}
 
 // ---- history (indexed by video time, so rewinds don't duplicate) ---------------
 function similar(a, b) {
@@ -413,13 +420,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           if (changed) mediaChanged(tabId);  // no-op unless Japam runs here and the best media differs
         } else frames.delete(sender.frameId);
         saveFrames();
-        return captureMsg(tabId);
+        return { ...captureMsg(tabId), otherArea: otherArea(tabId, sender.frameId) };
       }
       case "ahead-poll": {
         if (!(state.capturing && state.mode === "ahead" && state.tabId === tabId)) return { stop: true };
         const r = await api.aheadPoll(state.key, msg.have, msg.epoch, msg.t);
         if (r.error) refreshStream(tabId);
-        return { ...r, bestArea: bestArea(tabId) };
+        return { ...r, bestArea: bestArea(tabId), otherArea: otherArea(tabId, sender.frameId) };
       }
       case "freeze": return freeze(msg.tabId);
       case "list-media": {

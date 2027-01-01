@@ -149,13 +149,46 @@
     return { left: 0, width: innerWidth, bottom: innerHeight, height: innerHeight };
   }
 
+  // The site's own subtitles (most anime players draw them as normal page elements): find where their
+  // text is, so our box can move up instead of covering them when they grow or rise above the controls.
+  const SITE_SUBS = '.jw-captions, .jw-text-track-container, .vjs-text-track-display, .art-subtitle, .plyr__captions, ' +
+    '.shaka-text-container, .dplayer-subtitle, .mejs__captions-layer, [class*="subtitle" i], [class*="caption" i]';
+  let subTop = Infinity, subCheckAt = 0;
+  function isPlayerUi(el) {
+    for (let e = el, i = 0; e && i < 4; e = e.parentElement, i++) {
+      if (e.matches('button, [role="button"], [role="menu"], [role="menuitem"], li, ul, select')) return true;
+    }
+    const cls = typeof el.className === "string" ? el.className : el.className?.baseVal || "";
+    return /button|btn|menu|control|setting|toggle|icon/i.test(cls);
+  }
+  function siteSubsTop(r) {
+    if (performance.now() - subCheckAt < 250) return subTop;
+    subCheckAt = performance.now();
+    subTop = Infinity;
+    const range = document.createRange();
+    for (const el of document.querySelectorAll(SITE_SUBS)) {
+      if (host && (el === host || host.contains(el)) || !el.textContent.trim()) continue;
+      // "captions" buttons and menus in the control bar aren't subtitles
+      if (isPlayerUi(el)) continue;
+      range.selectNodeContents(el);
+      const t = range.getBoundingClientRect();   // where the text actually is, not the (often full-size) box
+      if (!t.height || t.height > r.height * 0.5 || t.bottom < r.top + r.height * 0.4 || t.top > r.bottom
+          || t.right < r.left || t.left > r.right || getComputedStyle(el).visibility === "hidden") continue;
+      subTop = Math.min(subTop, t.top);
+    }
+    return subTop;
+  }
+
   function place() {
     raf = 0;
     if (!ui) return;
     const r = videoRect();
     const w = ui.wrap.style;
     w.left = `${r.left + r.width / 2}px`;
-    w.bottom = `${Math.max(0, innerHeight - r.bottom + r.height * settings.offset)}px`;
+    let bottom = Math.max(0, innerHeight - r.bottom + r.height * settings.offset);
+    const top = siteSubsTop(r);
+    if (top < innerHeight - bottom + 6) bottom = innerHeight - top + 6;  // would cover their subs: go above them
+    w.bottom = `${bottom}px`;
     w.maxWidth = `${Math.max(240, r.width * 0.92)}px`;
     ui.badge.style.left = `${r.left + 12}px`;
     ui.badge.style.top = `${r.top + 42}px`;
